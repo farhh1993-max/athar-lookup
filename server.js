@@ -302,6 +302,45 @@ async function lookup(rawNumber) {
   };
 }
 
+
+/* ---------- remote database (replaceable file, no deploy needed) ---------- */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const DB_URL = process.env.DB_URL || 'https://raw.githubusercontent.com/farhh1993-max/athar-lookup/main/accounts.json';
+const DB_LOCAL = path.join(__dirname, 'accounts.json');
+let dbCache = { at: 0, body: '', hash: '', count: 0, withPhone: 0, updated: '' };
+
+async function loadDb() {
+  if (dbCache.body && Date.now() - dbCache.at < 60000) return dbCache;
+  let body = '';
+  let updated = '';
+  try {
+    if (fs.existsSync(DB_LOCAL)) {
+      body = fs.readFileSync(DB_LOCAL, 'utf8');
+      updated = fs.statSync(DB_LOCAL).mtime.toISOString();
+    }
+  } catch (_) { body = ''; }
+  if (!body) {
+    const r = await fetchText(DB_URL, { headers: { 'cache-control': 'no-cache' } });
+    if (r.status !== 200 || !r.body) throw new Error('db fetch http ' + r.status);
+    body = r.body;
+    updated = new Date().toISOString();
+  }
+  const arr = JSON.parse(body);
+  let withPhone = 0;
+  for (const row of arr) if (row && row.phone) withPhone++;
+  dbCache = {
+    at: Date.now(),
+    body,
+    hash: crypto.createHash('sha256').update(body).digest('hex').slice(0, 20),
+    count: arr.length,
+    withPhone,
+    updated,
+  };
+  return dbCache;
+}
+
 const cache = new Map();
 const CACHE_MS = 1000 * 60 * 60 * 72;
 async function cached(number) {
@@ -338,6 +377,30 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {});
   if (url.pathname === '/' || url.pathname === '/health') {
     return send(res, 200, { ok: true, app: 'athar-lookup', version: 3, sources: SOURCES.length, list: SOURCES.map(s => s.id) });
+  }
+  if (url.pathname === '/db/meta') {
+    try {
+      const d = await loadDb();
+      return send(res, 200, { ok: true, count: d.count, with_phone: d.withPhone, hash: d.hash, updated_at: d.updated });
+    } catch (e) {
+      return send(res, 503, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (url.pathname === '/db') {
+    try {
+      const d = await loadDb();
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'access-control-allow-origin': '*',
+        'x-db-count': String(d.count),
+        'x-db-hash': d.hash,
+        'x-db-updated': d.updated,
+        'cache-control': 'no-store',
+      });
+      return res.end(d.body);
+    } catch (e) {
+      return send(res, 503, { ok: false, error: String((e && e.message) || e) });
+    }
   }
   if (url.pathname === '/probe') {
     const qq = url.searchParams.get('q') || '';
