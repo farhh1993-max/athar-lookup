@@ -322,6 +322,7 @@ async function lookup(rawNumber) {
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const DB_KEY = process.env.DB_KEY || 'athar-2026-9f4k2m7q';
 const DB_URL = process.env.DB_URL || 'https://raw.githubusercontent.com/farhh1993-max/athar-lookup/main/accounts.json';
 const DB_LOCAL = path.join(__dirname, 'accounts.json');
 let dbCache = { at: 0, body: '', hash: '', count: 0, withPhone: 0, updated: '' };
@@ -444,6 +445,8 @@ const server = http.createServer(async (req, res) => {
     }
   }
   if (url.pathname === '/db') {
+    const key = String(req.headers['x-athar-key'] || '');
+    if (key !== DB_KEY) return send(res, 401, { ok: false, error: 'unauthorized' });
     try {
       const d = await loadDb();
       res.writeHead(200, {
@@ -490,4 +493,26 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) server.listen(PORT, () => console.log('athar lookup :' + PORT));
+/* ---------- keep-alive: السيرفر يضرب نفسه كل ١٠ دقايق عشان Render ما ينامش ---------- */
+const SELF_PING_MS = Number(process.env.SELF_PING_MS || 10 * 60 * 1000);
+const SELF_URL = process.env.SELF_URL || 'https://athar-lookup.onrender.com/health';
+function startSelfPing() {
+  if (String(process.env.SELF_PING || '1') === '0') return;
+  const tick = async () => {
+    const started = Date.now();
+    try {
+      const r = await fetch(SELF_URL, { headers: { 'user-agent': 'athar-self-ping' } });
+      await r.text();
+      console.log('self-ping ' + r.status + ' ' + (Date.now() - started) + 'ms');
+    } catch (e) {
+      console.log('self-ping failed: ' + String((e && e.message) || e));
+    }
+  };
+  setTimeout(tick, 45 * 1000);
+  const h = setInterval(tick, SELF_PING_MS);
+  if (h.unref) h.unref();
+  console.log('self-ping every ' + Math.round(SELF_PING_MS / 60000) + ' min -> ' + SELF_URL);
+}
+
+if (require.main === module && process.env.SELF_PING !== '0') { try { startSelfPing(); } catch (_) {} }
 module.exports = { lookup };
